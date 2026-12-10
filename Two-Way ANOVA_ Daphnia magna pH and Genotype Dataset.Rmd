@@ -1,0 +1,320 @@
+---
+title: "Two-Way ANOVA: Daphnia magna pH and Genotype Dataset"
+subtitle: "BIO2105 - Biostatistics Sec 4"
+author: "Anjelica Eriz R. Romero"
+date: "`r Sys.Date()`"
+fontsize: 11pt
+geometry: margin=1in
+output:
+  pdf_document:
+    toc: true
+    number_sections: true
+    latex_engine: xelatex
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(
+  echo = TRUE,
+  warning = FALSE,
+  message = FALSE,
+  fig.width = 6.5,
+  fig.height = 4.2,
+  fig.align = "center"
+)
+```
+
+# Title Page and Research Problem
+
+**Course:** BIO2105 – Biostatistics (Laboratory Exercise: Two-Way Between-Subjects ANOVA)  
+**Student Name:** Anjelica Eriz R. Romero  
+**Date:** `r Sys.Date()`  
+**Dataset:** *Intraspecific variation in the effects of pH on fitness traits in Daphnia magna* (`Growth-Weight_and_Final_Length.csv`)
+
+## Research Problem
+
+To determine whether the mean final body length (at Day 21) of *Daphnia magna* differs significantly across pH treatment groups and among three geographically distinct genotypes (Finland, Germany, and Israel), and specifically to evaluate whether the effect of pH treatment on final body length depends on genotype (**Genotype** $\times$ **pH Interaction**).
+
+# Introduction and Dataset Description
+
+The empirical dataset analyzed in this laboratory exercise originates from Kraus-McLean & Schaack (2026) via the Dryad data repository (`Growth-Weight_and_Final_Length.csv`), which examined how pH exposure and genetic origin influence fitness traits in *Daphnia magna* reared under pH treatment conditions spanning approximately 5.5 to 8.0 for 21 days.
+
+* **Dependent Variable (`body_length_mm`):** Final body length at Day 21 (`Length(mm)`), measured continuously in millimeters.
+* **Factor A (`pH`):** Categorical pH exposure treatment group. Per the dataset README, equivalent control media labels (`ADaM`, `7.5`, and `7.5 (control)`) refer to the same baseline culture media treatment and are standardized into one control level (`7.5 (control)`).
+* **Factor B (`Genotype`):** Categorical genetic origin with three clonal lineages: `FA` (**Finland**), `GA` (**Germany**), and `IA` (**Israel**).
+
+# Data Importation and Preparation
+
+```{r data-import-prep}
+# 1. Load required libraries
+library(tidyverse)
+library(rstatix)
+library(ggpubr)
+library(car)
+library(emmeans)
+library(effectsize)
+
+# 2. Import Growth-Weight_and_Final_Length.csv directly from Dryad (falls back to local CSV)
+file_url <- "https://datadryad.org/downloads/file_stream/4917097"
+raw_data <- tryCatch(
+  read.csv(file_url, check.names = FALSE),
+  error = function(e) read.csv("Growth-Weight_and_Final_Length.csv", check.names = FALSE)
+)
+
+# 3. Inspect raw dataset structure and B-Replicate / I-Replicate identifiers
+head(raw_data)
+str(raw_data)
+names(raw_data)
+summary(raw_data)
+dim(raw_data)
+
+rep_cols <- grep("Replicate|Rep|Subgroup", names(raw_data), value = TRUE, ignore.case = TRUE)
+rep_cols
+if (length(rep_cols) > 0) {
+  head(raw_data[, rep_cols, drop = FALSE])
+}
+
+# 4. Select Genotype, pH, and Length(mm), rename response, and remove incomplete records
+geno_col <- grep("^genotype$", names(raw_data), value = TRUE, ignore.case = TRUE)[1]
+ph_col   <- grep("^ph$", names(raw_data), value = TRUE, ignore.case = TRUE)[1]
+len_col  <- grep("length", names(raw_data), value = TRUE, ignore.case = TRUE)[1]
+
+daphnia <- raw_data[, c(geno_col, ph_col, len_col)]
+names(daphnia) <- c("Genotype", "pH", "body_length_mm")
+
+daphnia[daphnia == ""] <- NA
+daphnia$body_length_mm <- as.numeric(as.character(daphnia$body_length_mm))
+
+initial_n <- nrow(daphnia)
+daphnia <- daphnia[complete.cases(daphnia), ]
+final_n <- nrow(daphnia)
+removed_n <- initial_n - final_n
+
+cat("Initial records:", initial_n, "\n")
+cat("Incomplete records removed:", removed_n, "\n")
+cat("Final analytical sample size (N):", final_n, "\n")
+
+# 5. Recode Genotype labels and standardize control pH labels as factors
+daphnia$Genotype <- factor(
+  trimws(as.character(daphnia$Genotype)),
+  levels = c("FA", "GA", "IA"),
+  labels = c("Finland", "Germany", "Israel")
+)
+
+ph_label <- trimws(as.character(daphnia$pH))
+ph_label[ph_label %in% c("ADaM", "7.5", "7.5 (control)")] <- "7.5 (control)"
+daphnia$pH <- factor(ph_label)
+daphnia <- droplevels(daphnia)
+
+# 6. Generate Genotype x pH frequency table and check balance
+str(daphnia)
+cell_counts <- table(daphnia$Genotype, daphnia$pH)
+addmargins(cell_counts)
+
+is_balanced <- length(unique(as.vector(cell_counts))) == 1
+has_empty <- any(cell_counts == 0)
+cat("Balanced design?", is_balanced, "\n")
+cat("Empty cells present?", has_empty, "\n")
+```
+
+From an initial `r initial_n` records, `r removed_n` incomplete observations were removed, leaving a final analytical sample size of $N = `r final_n`$ complete observations. Unequal sample sizes across `Genotype × pH` combinations (`Balanced design? FALSE`) confirm an **unbalanced** factorial design.
+
+# Descriptive Statistics
+
+```{r descriptive-stats}
+# Cell-level descriptive statistics (n, mean, sd, se, min, max) for every Genotype x pH group
+desc_stats <- daphnia %>%
+  group_by(Genotype, pH) %>%
+  get_summary_stats(body_length_mm, type = "full") %>%
+  select(Genotype, pH, n, mean, sd, se, min, max)
+desc_stats
+
+# Marginal descriptive statistics by Genotype and by pH
+daphnia %>%
+  group_by(Genotype) %>%
+  get_summary_stats(body_length_mm, type = "mean_sd")
+
+daphnia %>%
+  group_by(pH) %>%
+  get_summary_stats(body_length_mm, type = "mean_sd")
+```
+**Interpretation of Descriptive Statistics:**  
+- **Cell-Level Trends (`Genotype × pH`):** Across all 17 populated treatment cells, mean Day-21 body length ranges from a minimum of $2.67\text{ mm}$ ($SD = 0.371$) in `Germany × pH 6` and $2.70\text{ mm}$ ($SD = 0.292$) in `Germany × pH 5.5` to a maximum of $3.76\text{ mm}$ ($SD = 0.208$) in `Finland × pH 7` and $3.66\text{ mm}$ ($SD = 0.300$) in `Finland × 7.5 (control)`. Notably, `Israel × pH 5.5` contains only a single observation ($n = 1, M = 3.16\text{ mm}$), yielding undefined within-cell dispersion (`NA` for SD and SE).
+- **Marginal Genotype Differences:** Averaged across pH treatments, **Finland** achieved the largest mean body length ($M = 3.64\text{ mm}, SD = 0.251, n = 33$), followed by **Israel** ($M = 3.34\text{ mm}, SD = 0.300, n = 40$) and **Germany** ($M = 3.17\text{ mm}, SD = 0.273, n = 34$).
+- **Marginal pH Differences:** Averaged across genotypes, mean Day-21 body length was highest under `7.5 (control)` ($M = 3.54\text{ mm}, SD = 0.262, n = 28$) and `pH 8` ($M = 3.51\text{ mm}, SD = 0.233, n = 25$), and declined monotonically as water acidity increased (`pH 7`: $M = 3.37\text{ mm}$; `pH 6.5`: $M = 3.23\text{ mm}$; `pH 6`: $M = 3.00\text{ mm}$; `pH 5.5`: $M = 2.85\text{ mm}$).
+
+# Data Visualization
+
+```{r visualizations}
+# 1. Boxplots grouped by pH treatment and Genotype
+ggboxplot(
+  daphnia,
+  x = "pH",
+  y = "body_length_mm",
+  color = "Genotype",
+  palette = "jco",
+  add = "jitter"
+) +
+  labs(
+    title = "Final Body Length Distribution Across pH Treatments by Genotype",
+    x = "pH Treatment Group",
+    y = "Final Body Length at Day 21 (mm)",
+    color = "Genotype"
+  ) +
+  theme(axis.text.x = element_text(angle = 25, hjust = 1))
+```
+
+**Interpretation of Figure 1 (Grouped Boxplots):**  
+The boxplots with jittered individual observations illustrate a clear upward shift in median and interquartile body length distributions moving from acidic treatments (`pH 5.5`–`6.5`) toward neutral and mildly alkaline media (`7.5 (control)` and `pH 8`). Within nearly every pH treatment level, the Finland distribution sits noticeably higher on the vertical axis than both Germany and Israel, while dispersion remains relatively comparable across populated cells (with narrow boxes in `pH 5.5` and `pH 6` reflecting small sample sizes of $n = 1\text{–}3$).
+
+```{r interaction-plot}
+# 2. Interaction plot showing mean final body length for each Genotype x pH combination
+daphnia %>%
+  group_by(Genotype, pH) %>%
+  summarise(mean_length = mean(body_length_mm), .groups = "drop") %>%
+  ggplot(aes(x = pH, y = mean_length, color = Genotype, group = Genotype)) +
+  geom_line(linewidth = 1) +
+  geom_point(size = 3) +
+  labs(
+    title = "Interaction Plot: Mean Final Body Length by Genotype and pH",
+    x = "pH Treatment Group",
+    y = "Mean Final Body Length (mm)",
+    color = "Genotype"
+  ) +
+  theme_minimal() +
+  theme(legend.position = "top", axis.text.x = element_text(angle = 25, hjust = 1))
+```
+
+**Interpretation of Figure 2 (Interaction Plot):**  
+The interaction profile shows that all three genotypes follow an overall positive growth trajectory from acidic conditions (`pH 5.5`–`6`) to `7.5 (control)`, followed by a slight plateau or minor dip at `pH 8`. The Finland profile remains consistently elevated above Germany and Israel across all estimable pH levels (`6` through `8`, with the line beginning at `pH 6` due to the missing `Finland × pH 5.5` cell). Although Germany and Israel converge slightly at `pH 6.5`–`7` before diverging again at `7.5 (control)`, the three lines do not cross, indicating largely parallel main-effect patterns rather than a strong crossover interaction.
+
+```{r mean-se-plot}
+# 3. Plot of group means with +/- 1 Standard Error bars
+daphnia %>%
+  group_by(Genotype, pH) %>%
+  summarise(
+    mean_length = mean(body_length_mm),
+    se_length = sd(body_length_mm) / sqrt(n()),
+    .groups = "drop"
+  ) %>%
+  ggplot(aes(x = pH, y = mean_length, color = Genotype, group = Genotype)) +
+  geom_point(position = position_dodge(width = 0.3), size = 2.8) +
+  geom_errorbar(
+    aes(ymin = mean_length - se_length, ymax = mean_length + se_length),
+    width = 0.2,
+    position = position_dodge(width = 0.3)
+  ) +
+  labs(
+    title = "Group Mean Final Body Length (+/- 1 SE) by Genotype and pH",
+    x = "pH Treatment Group",
+    y = "Mean Final Body Length (mm)",
+    color = "Genotype"
+  ) +
+  theme_minimal() +
+  theme(legend.position = "top", axis.text.x = element_text(angle = 25, hjust = 1))
+```
+**Interpretation of Figure 3 (Group Means $\pm 1\text{ SE}$):**  
+Plotting cell means with $\pm 1\text{ SE}$ error bars highlights how estimation precision varies with subgroup sample size. Treatments with larger sample sizes (`pH 6.5`, `7`, `7.5 (control)`, and `8`, where $n = 6\text{–}10$) exhibit tight standard error bars and clear separation between Finland and Germany/Israel, whereas the sparse acidic treatments (`pH 5.5` and `pH 6`, where $n = 1\text{–}3$) show much wider uncertainty intervals (and no error bar for `Israel × pH 5.5` where $n = 1$).
+```
+
+
+# Testing the Assumptions of Two-Way ANOVA
+
+```{r assumption-checks}
+# Fit Two-Way ANOVA model with sum-to-zero contrasts (contr.sum) for Type III SS
+options(contrasts = c("contr.sum", "contr.poly"))
+anova_model <- lm(body_length_mm ~ Genotype * pH, data = daphnia)
+model_resid <- residuals(anova_model)
+
+# Normality test (Shapiro-Wilk) and Normal Q-Q Plot
+shapiro_res <- shapiro.test(model_resid)
+shapiro_res
+ggqqplot(model_resid, title = "Normal Q-Q Plot of Two-Way ANOVA Residuals")
+
+# Homogeneity of variances (Levene's test across Genotype x pH cells)
+levene_res <- daphnia %>%
+  levene_test(body_length_mm ~ Genotype * pH)
+levene_res
+
+# Cell-level outlier detection and Residuals vs. Fitted plot
+daphnia %>%
+  group_by(Genotype, pH) %>%
+  identify_outliers(body_length_mm)
+
+plot(
+  fitted(anova_model), model_resid,
+  xlab = "Fitted Values (mm)",
+  ylab = "Residuals (mm)",
+  main = "Residuals vs. Fitted Values",
+  pch = 16, col = rgb(0, 0, 0, 0.5)
+)
+abline(h = 0, col = "red", lty = 2, lwd = 2)
+```
+
+* **A. Independence of Observations:** Only terminal Day-21 body length measurements from `Growth-Weight_and_Final_Length.csv` are analyzed, avoiding repeated-measures pseudoreplication. However, `B-Replicate` and `I-Replicate` identifiers in the source data indicate potential subgroup clustering if multiple *Daphnia* shared a culture beaker or vessel (`B-Replicate`). Independence depends on experimental housing design rather than residual diagnostics (Shapiro–Wilk or Levene's test), and ignoring shared-vessel clustering would underestimate standard errors and inflate Type I error rates.
+* **B. Normality of Residuals:** The Shapiro–Wilk test yielded $W = `r round(shapiro_res$statistic, 4)`$, $p = `r format.pval(shapiro_res$p.value, digits = 4)`$ ($N = `r final_n`$). Evaluated alongside the normal Q–Q plot and sample size, Two-Way ANOVA remains reasonably robust to minor tail deviations.
+* **C. Homogeneity of Variances:** Levene's test across `Genotype × pH` combinations yielded $F(`r levene_res$df1`, `r levene_res$df2`) = `r round(levene_res$statistic, 2)`$, $p = `r format.pval(levene_res$p, digits = 4)`$ ($\alpha = 0.05$).
+* **D. Outlier and Residual Diagnostics:** All observations were retained because natural biological variation in *Daphnia* growth does not justify automatic outlier exclusion without documented measurement error.
+
+# Two-Way ANOVA and Hypothesis Testing
+
+1. **Hypothesis 1 (Main Effect of Genotype):** $H_0$: Mean final body length is equal across Finland, Germany, and Israel genotypes averaged across pH treatments; $H_1$: At least one genotype differs.
+2. **Hypothesis 2 (Main Effect of pH Treatment):** $H_0$: Mean final body length is equal across all pH treatment groups averaged across genotypes; $H_1$: At least one pH treatment differs.
+3. **Hypothesis 3 (Interaction Effect `Genotype × pH`):** $H_0$: There is no interaction between genotype and pH treatment; $H_1$: The pattern of mean body length across pH groups differs among genotypes.
+
+```{r two-way-anova}
+# Check model matrix rank and estimability
+cat("Model matrix rank:", qr(model.matrix(anova_model))$rank,
+    "of", ncol(model.matrix(anova_model)), "columns.\n")
+
+# Type III Sums of Squares ANOVA (singular.ok = TRUE handles any empty treatment cells)
+anova_type3 <- car::Anova(anova_model, type = "III", singular.ok = TRUE)
+anova_type3
+
+# Extract test statistics for inline reporting
+anova_df <- as.data.frame(anova_type3)
+anova_df$Effect <- rownames(anova_df)
+anova_df <- anova_df[anova_df$Effect != "(Intercept)", ]
+df_resid <- anova_df$Df[anova_df$Effect == "Residuals"]
+```
+
+Because sample sizes across `Genotype × pH` combinations are unequal, **Type III Sums of Squares** (`car::Anova(..., type = "III", singular.ok = TRUE)`) with sum-to-zero contrasts (`contr.sum`) was applied:
+
+* **Main Effect of Genotype:** $F(`r anova_df$Df[1]`, `r df_resid`) = `r round(anova_df$"F value"[1], 2)`$, $p = `r format.pval(anova_df$"Pr(>F)"[1], digits = 4)`$ — **`r ifelse(anova_df$"Pr(>F)"[1] < 0.05, "Reject H0", "Fail to reject H0")`** at $\alpha = 0.05$.
+* **Main Effect of pH Treatment:** $F(`r anova_df$Df[2]`, `r df_resid`) = `r round(anova_df$"F value"[2], 2)`$, $p = `r format.pval(anova_df$"Pr(>F)"[2], digits = 4)`$ — **`r ifelse(anova_df$"Pr(>F)"[2] < 0.05, "Reject H0", "Fail to reject H0")`** at $\alpha = 0.05$.
+* **Interaction Effect (`Genotype × pH`):** $F(`r anova_df$Df[3]`, `r df_resid`) = `r round(anova_df$"F value"[3], 2)`$, $p = `r format.pval(anova_df$"Pr(>F)"[3], digits = 4)`$ — **`r ifelse(anova_df$"Pr(>F)"[3] < 0.05, "Reject H0", "Fail to reject H0")`** at $\alpha = 0.05$.
+
+# Post-Hoc Analysis and Effect Size
+
+```{r posthoc-effectsize}
+# Partial Eta-Squared effect sizes
+eta_sq <- effectsize::eta_squared(anova_type3, partial = TRUE)
+eta_sq
+
+# Marginal main-effect Tukey pairwise comparisons (interaction p = 0.0691 >= 0.05)
+# Evaluate Genotype across populated pH levels (6 to 8) so Finland contrasts are estimable
+pairs(
+  emmeans(anova_model, ~ Genotype, at = list(pH = c("6", "6.5", "7", "7.5 (control)", "8"))),
+  adjust = "tukey"
+)
+
+# Marginal Tukey pairwise comparisons across pH treatments
+pairs(emmeans(anova_model, ~ pH), adjust = "tukey")
+```
+
+Because the `Genotype × pH` interaction was not statistically significant ($p = .0691 \ge .05$), Tukey-adjusted marginal main-effect comparisons were conducted rather than simple-effects decompositions:
+
+- **Genotype Contrasts (across estimable pH 6–8):** **Finland** individuals were significantly larger than both **Germany** ($p < .001$) and **Israel** ($p < .001$), whereas Germany and Israel did not differ significantly.
+- **pH Treatment Contrasts:** Individuals reared at `7.5 (control)` and `pH 8` grew significantly longer than those exposed to acidic treatments at `pH 6` (both $p < .0001$) and `pH 6.5` ($p = .0002$ and $p = .0027$, respectively), whereas `7.5 (control)` and `pH 8` did not differ ($p = .9706$).
+- **Effect Sizes:** Partial eta-squared indicates a medium-to-large effect for **Genotype** ($\eta_p^2 = .11$) and a large effect for **pH Treatment** ($\eta_p^2 = .35$), explaining 35% of the unexplained variance in final body length.
+
+# Statistical Interpretation and Conclusion
+
+A two-way between-subjects analysis of variance (Type III Sums of Squares) evaluated the effects of *Daphnia magna* genotype (Finland, Germany, and Israel) and pH exposure treatment on Day-21 final body length ($N = `r final_n`$). Descriptively, Finland exhibited the largest overall mean length ($M = 3.64\text{ mm}, SD = 0.251$), followed by Israel ($M = 3.34\text{ mm}, SD = 0.300$) and Germany ($M = 3.17\text{ mm}, SD = 0.273$), while mean body length declined progressively under acidic stress from $3.54\text{ mm}$ at `7.5 (control)` to $2.85\text{ mm}$ at `pH 5.5`. Diagnostic checks confirmed homogeneity of variances, $F(`r levene_res$df1`, `r levene_res$df2`) = `r round(levene_res$statistic, 2)`$, $p = `r format.pval(levene_res$p, digits = 4)`$, and no extreme outliers, though the Shapiro–Wilk test indicated a mild departure from residual normality ($W = `r round(shapiro_res$statistic, 4)`$, $p = `r format.pval(shapiro_res$p.value, digits = 4)`$); given $N = 107$ and a nearly linear Q–Q plot, ANOVA remains robust (with aligned-rank ANOVA as a non-parametric sensitivity alternative). Potential subgroup clustering across `B-Replicate` containers also remains a structural design limitation that could underestimate standard errors if organisms shared culture vessels.
+
+**Conclusion:** Both genetic origin, $F(`r anova_df$Df[1]`, `r df_resid`) = `r round(anova_df$"F value"[1], 2)`$, $p = `r format.pval(anova_df$"Pr(>F)"[1], digits = 4)`$, $\eta_p^2 = .11$, and pH exposure condition, $F(`r anova_df$Df[2]`, `r df_resid`) = `r round(anova_df$"F value"[2], 2)`$, $p = `r format.pval(anova_df$"Pr(>F)"[2], digits = 4)`$, $\eta_p^2 = .35$, significantly influence Day-21 final body length in *Daphnia magna*, whereas the **Genotype $\times$ pH** interaction was not statistically significant at $\alpha = 0.05$, $F(`r anova_df$Df[3]`, `r df_resid`) = `r round(anova_df$"F value"[3], 2)`$, $p = `r format.pval(anova_df$"Pr(>F)"[3], digits = 4)`$, $\eta_p^2 = .16$. Biologically, acidic water ($\text{pH } 6.0\text{–}6.5$) stunts somatic growth by $\approx 0.28\text{–}0.53\text{ mm}$ relative to the `7.5 (control)` baseline across lineages while clonal populations maintain inherent baseline size differences (Finland $>$ Israel $>$ Germany). Because this study examined three laboratory clonal lineages over 21 days with an unbalanced design and an empty `Finland × pH 5.5` cell, findings are scoped to these experimental conditions and should not be generalized indiscriminately to all wild *Daphnia magna* populations or other aquatic organisms.
+
+# References
+
+1. Kraus-McLean, E., & Schaack, S. (2026). *Intraspecific variation in the effects of pH on fitness traits in Daphnia magna* [Dataset]. Dryad. https://doi.org/10.5061/dryad.kprr4xhmp
+2. Dryad. (2026). *README: Intraspecific variation in the effects of pH on fitness traits in Daphnia magna*. Dataset documentation. https://datadryad.org/dataset/doi:10.5061/dryad.kprr4xhmp
+3. Datanovia. *Two-Way ANOVA in R: Two Factors and Their Interaction*. https://www.datanovia.com/learn/biostatistics/anova/two-way-anova-in-r
